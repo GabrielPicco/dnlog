@@ -620,31 +620,52 @@ export class ApiController {
     };
   }
 
-  /** Soma dos MEIOS de pagamento (dinheiro + transferência + cheques + cartões + LC). */
+  /**
+   * Conta "Transitória Conciliação": quando o adiantamento é usado para quitar a
+   * NF, o SAP (add-on Agrotis) lança um 2º recebimento com transferência para
+   * essa conta — não entra dinheiro novo, é o adiantamento já recebido sendo
+   * compensado. Somá-lo duplicaria o recebido. Pode ser trocada por env.
+   */
+  private readonly contaCompensacao = (process.env.SAP_CONTA_COMPENSACAO_ADIANT || '9.1.1.02.16.01').trim();
+
+  /** Parte do recebimento que é só compensação de adiantamento (transferência para a transitória). */
+  private valorCompensado(p: any): number {
+    return p.TransferAccount && String(p.TransferAccount).trim() === this.contaCompensacao ? Number(p.TransferSum) || 0 : 0;
+  }
+
+  /** Dinheiro que entrou: meios de pagamento (dinheiro + transferência + cheques + cartões + LC), sem a compensação. */
   private valorRecebimento(p: any): number {
     const checks = (p.PaymentChecks || []).reduce((a: number, c: any) => a + (Number(c.CheckSum) || 0), 0);
     const cards = (p.PaymentCreditCards || []).reduce((a: number, c: any) => a + (Number(c.CreditSum) || 0), 0);
-    return (Number(p.CashSum) || 0) + (Number(p.TransferSum) || 0) + (Number(p.BillOfExchangeAmount) || 0) + checks + cards;
+    const transf = (Number(p.TransferSum) || 0) - this.valorCompensado(p);
+    return (Number(p.CashSum) || 0) + transf + (Number(p.BillOfExchangeAmount) || 0) + checks + cards;
   }
 
   /** Adiantamento quando o recebimento foi aplicado a um pedido de adiantamento (it_DownPayment). */
-  private tipoRecebimento(p: any): 'Adiantamento' | 'Baixa de título' | 'Em conta' {
+  private tipoRecebimento(p: any): 'Adiantamento' | 'Baixa de título' | 'Em conta' | 'Compensação de adiantamento' {
+    if (this.valorCompensado(p) > 0 && this.valorRecebimento(p) <= 0.005) return 'Compensação de adiantamento';
     const inv = p.PaymentInvoices || [];
     if (inv.some((l: any) => l.InvoiceType === 'it_DownPayment')) return 'Adiantamento';
     if (inv.length) return 'Baixa de título';
     return 'Em conta';
   }
 
-  /** Agrega os IncomingPayments do SAP por cliente (ignora cancelados). */
+  /**
+   * Agrega os IncomingPayments do SAP por cliente. Cancelados (estornados) não
+   * contam. Compensações de adiantamento aparecem na lista do cliente, mas NÃO
+   * somam no recebido (o dinheiro já entrou no adiantamento).
+   */
   private agregarRecebimentos(lista: any[]) {
     const porCliente: Record<string, any> = {};
     let totalGeral = 0;
     let totalAdiantamentos = 0;
+    let totalCompensado = 0;
     let qtd = 0;
     for (const p of lista || []) {
-      if (p.Cancelled === 'tYES') continue; // recebimento cancelado não conta
+      if (p.Cancelled === 'tYES') continue; // recebimento cancelado/estornado não conta
       const valor = this.valorRecebimento(p);
-      if (!valor) continue;
+      const compensado = this.valorCompensado(p);
+      if (!valor && !compensado) continue;
       const tipo = this.tipoRecebimento(p);
       const cc = p.CardCode || '—';
       if (!porCliente[cc]) {
@@ -653,40 +674,45 @@ export class ApiController {
           cliente: p.CardName || cc,
           totalRecebido: 0,
           totalAdiantamento: 0,
+          totalCompensado: 0,
           qtd: 0,
           recebimentos: [],
         };
       }
       const g = porCliente[cc];
-      g.totalRecebido += valor;
-      if (tipo === 'Adiantamento') g.totalAdiantamento += valor;
-      g.qtd += 1;
       g.recebimentos.push({
         docEntry: p.DocEntry,
         docNum: p.DocNum,
         data: (p.DocDate || '').slice(0, 10),
         valor,
+        compensado,
         moeda: p.DocCurrency || 'R$',
         tipo,
         referencia: p.Reference1 || p.Reference2 || null,
         obs: p.Remarks || p.JournalRemarks || null,
       });
+      g.totalCompensado += compensado;
+      totalCompensado += compensado;
+      if (!valor) continue; // só compensação: lista, mas não soma
+      g.totalRecebido += valor;
+      if (tipo === 'Adiantamento') g.totalAdiantamento += valor;
+      g.qtd += 1;
       totalGeral += valor;
       if (tipo === 'Adiantamento') totalAdiantamentos += valor;
       qtd += 1;
     }
     const clientes = Object.values(porCliente).sort(
-      (a: any, b: any) => b.totalRecebido - a.totalRecebido,
+      (a: any, b: any) => b.totalRecebido - a.totalRecebido || b.totalCompensado - a.totalCompensado,
     );
     clientes.forEach((c: any) => c.recebimentos.sort((a: any, b: any) => (b.data || '').localeCompare(a.data || '')));
-    return { totalGeral, totalAdiantamentos, qtd, clientes };
+    return { totalGeral, totalAdiantamentos, totalCompensado, qtd, clientes };
   }
 
   @Get('recebimentos')
   async getRecebimentos(@Query('desde') desde?: string, @Query('ate') ate?: string) {
     const per = this.periodoRecebimentos(desde, ate);
     return this.cache.wrap(
-      `recebimentos:${per.desde}:${per.ate}`,
+      `recebimentos2:${per.desde}:${per.ate}`,
       async () => {
         const lista = await this.sap.getRecebimentos(per.desde, per.ate);
         return { periodo: per, ...this.agregarRecebimentos(lista as any[]) };
@@ -713,7 +739,7 @@ export class ApiController {
   async getPedidosPagamentos(@Query('desde') desde?: string, @Query('ate') ate?: string) {
     const per = this.periodoRecebimentos(desde, ate);
     return this.cache.wrap(
-      `pedidos-pagamentos:${per.desde}:${per.ate}`,
+      `pedidos-pagamentos2:${per.desde}:${per.ate}`,
       async () => {
         const [pedidosSap, recebs] = await Promise.all([
           this.sap.getPedidosAbertos(),
@@ -730,7 +756,7 @@ export class ApiController {
           cardCode: cc, cliente: nome || cc,
           valorTotal: 0, valorPedidosAberto: 0, valorEntregue: 0, valorCancelado: 0,
           qtdPedidos: 0, qtdAbertos: 0, qtdFechados: 0, qtdCancelados: 0,
-          totalRecebido: 0, totalAdiantamento: 0, aPagar: 0, status: 'sem',
+          totalRecebido: 0, totalAdiantamento: 0, totalCompensado: 0, aPagar: 0, status: 'sem',
         });
         const porCliente: Record<string, any> = {};
         for (const p of (pedidosSap as any[]) || []) {
@@ -764,6 +790,7 @@ export class ApiController {
           if (!porCliente[cc]) porCliente[cc] = novoCliente(cc, r.cliente);
           porCliente[cc].totalRecebido = r.totalRecebido;
           porCliente[cc].totalAdiantamento = r.totalAdiantamento;
+          porCliente[cc].totalCompensado = r.totalCompensado;
           if (!porCliente[cc].cliente || porCliente[cc].cliente === cc) porCliente[cc].cliente = r.cliente || cc;
         }
 

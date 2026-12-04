@@ -3150,14 +3150,15 @@ const FinanceiroClientes = ({ ctx }) => {
   const badgeTipo = (t) => {
     const cor = t === 'Adiantamento' ? 'var(--green)' : t === 'Baixa de título' ? 'var(--blue)' : 'var(--text-muted)';
     const bg = t === 'Adiantamento' ? 'var(--green-bg)' : t === 'Baixa de título' ? 'var(--blue-bg)' : 'var(--bg-hover)';
-    return <span style={{ fontSize: 10, fontWeight: 700, color: cor, background: bg, padding: '1px 7px', borderRadius: 20 }}>{t}</span>;
+    const dica = t === 'Compensação de adiantamento' ? 'Adiantamento já recebido usado para quitar a NF (conta transitória de conciliação). Não é dinheiro novo — não soma no recebido.' : undefined;
+    return <span title={dica} style={{ fontSize: 10, fontWeight: 700, color: cor, background: bg, padding: '1px 7px', borderRadius: 20 }}>{t}</span>;
   };
 
   const exportar = () => {
-    const rows = [['Cliente', 'CardCode', 'Data', 'Documento', 'Tipo', 'Referência', 'Valor'].join(';')];
+    const rows = [['Cliente', 'CardCode', 'Data', 'Documento', 'Tipo', 'Referência', 'Valor recebido', 'Compensação de adiantamento (não soma)'].join(';')];
     lista.forEach(c => (c.recebimentos || []).forEach(r => rows.push([
       (c.cliente || '').replace(/;/g, ','), c.cardCode, r.data, r.docNum, r.tipo,
-      (r.referencia || '').replace(/;/g, ','), (r.valor || 0).toFixed(2),
+      (r.referencia || '').replace(/;/g, ','), (r.valor || 0).toFixed(2), (r.compensado || 0).toFixed(2),
     ].join(';'))));
     const blob = new Blob(['﻿' + rows.join('\n')], { type: 'text/csv;charset=utf-8' });
     const url = URL.createObjectURL(blob);
@@ -3258,7 +3259,10 @@ const FinanceiroClientes = ({ ctx }) => {
                                 <td className="mono">Nº {r.docNum}</td>
                                 <td>{badgeTipo(r.tipo)}</td>
                                 <td className="cell-muted" style={{ fontSize: 11 }}>{r.referencia || r.obs || '—'}</td>
-                                <td className="num mono" style={{ fontWeight: 700 }}>{fmtMoney(r.valor)}</td>
+                                <td className="num mono" style={{ fontWeight: 700 }}>
+                                  {r.valor ? fmtMoney(r.valor) : null}
+                                  {r.compensado ? <div style={{ fontSize: 10.5, fontWeight: 400, color: 'var(--text-dim)', textDecoration: r.valor ? 'none' : 'line-through' }} title="Compensação de adiantamento: não soma no recebido">{fmtMoney(r.compensado)}</div> : null}
+                                </td>
                               </tr>
                             ))}
                           </tbody>
@@ -3273,7 +3277,7 @@ const FinanceiroClientes = ({ ctx }) => {
         </div>
       )}
       <div style={{ padding: '8px 16px', fontSize: 10.5, color: 'var(--text-dim)' }}>
-        Fonte: recebimentos lançados no <strong>Assistente de Recebimentos</strong> do SAP (IncomingPayments) no período. Valor = soma dos meios de pagamento; "Adiantamento" = recebimento aplicado a pedido de adiantamento. Cancelados não entram. Read-only.
+        Fonte: recebimentos lançados no <strong>Assistente de Recebimentos</strong> do SAP (IncomingPayments) no período. Valor = soma dos meios de pagamento; "Adiantamento" = recebimento aplicado a pedido de adiantamento. "Compensação de adiantamento" = o adiantamento já recebido sendo usado para quitar a NF (conta transitória de conciliação): aparece riscado e não soma, para não contar o mesmo dinheiro duas vezes. Cancelados/estornados não entram. Read-only.
       </div>
     </div>
   );
@@ -3443,6 +3447,7 @@ const PedidosPagamentos = ({ ctx }) => {
                   <td className="num mono">
                     <div style={{ fontWeight: 700, color: c.totalRecebido > 0 ? 'var(--green)' : 'var(--text-dim)' }}>{c.totalRecebido > 0 ? fmtMoney(c.totalRecebido) : '—'}</div>
                     {c.totalAdiantamento > 0 && <div style={{ fontSize: 10.5, color: 'var(--text-muted)' }}>adiant. {fmtMoney(c.totalAdiantamento)}</div>}
+                    {c.totalCompensado > 0 && <div style={{ fontSize: 10.5, color: 'var(--text-dim)' }} title="Adiantamento usado para quitar NFs (conta transitória). Já está no recebido — não soma de novo.">compensado {fmtMoney(c.totalCompensado)}</div>}
                   </td>
                   <td className="num mono" style={{ fontWeight: 800, color: c.aPagar > 0 ? 'var(--red)' : 'var(--text-dim)' }}>{c.aPagar > 0 ? fmtMoney(c.aPagar) : '—'}</td>
                   <td><PagamentoBadge status={c.status} /></td>
@@ -3453,7 +3458,7 @@ const PedidosPagamentos = ({ ctx }) => {
         </div>
       )}
       <div style={{ padding: '8px 16px', fontSize: 10.5, color: 'var(--text-dim)' }}>
-        <strong>Total pedidos</strong> = valor dos pedidos de venda no SAP (total do documento), sem os cancelados — abertos + fechados com entrega no ano. <strong>Fechado/entregue</strong> = total − em aberto. <strong>Cancelados</strong> aparecem só para conferência (fora do total). <strong>Recebido</strong> = tudo do Assistente de Recebimentos no período (adiantamento + baixa de título). <strong>A pagar</strong> = total pedidos − recebido; a <strong>flag</strong> (também no embarque) usa a mesma conta. Read-only.
+        <strong>Total pedidos</strong> = valor dos pedidos de venda no SAP (total do documento), sem os cancelados — abertos + fechados com entrega no ano. <strong>Fechado/entregue</strong> = total − em aberto. <strong>Cancelados</strong> aparecem só para conferência (fora do total). <strong>Recebido</strong> = dinheiro que entrou pelo Assistente de Recebimentos no período (adiantamento + baixa de título), sem os cancelados/estornados e sem as <strong>compensações de adiantamento</strong> (o adiantamento usado para quitar a NF, que já foi contado quando entrou). <strong>A pagar</strong> = total pedidos − recebido; a <strong>flag</strong> (também no embarque) usa a mesma conta. Read-only.
       </div>
     </div>
   );
