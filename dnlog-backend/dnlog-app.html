@@ -1506,6 +1506,14 @@ const DNLOG_API = {
     if (!r.ok) throw new Error('GET /recebimentos ' + r.status);
     return r.json();
   },
+  async documentosPagamento(desde, ate) {
+    const qs = new URLSearchParams();
+    if (desde) qs.set('desde', desde);
+    if (ate) qs.set('ate', ate);
+    const r = await fetch(`${DNLOG_API_BASE}/pagamentos-documentos?${qs.toString()}`, { headers: dnlogAuthHeaders() });
+    if (!r.ok) throw new Error('GET /pagamentos-documentos ' + r.status);
+    return r.json();
+  },
   async listarPedidosPagamentos(desde, ate) {
     const qs = new URLSearchParams();
     if (desde) qs.set('desde', desde);
@@ -3113,6 +3121,60 @@ const FaturamentoNFs = ({ ctx, tipo = 'saida' }) => {
 
 // Adiantamentos / saldo por cliente. Lê o CurrentAccountBalance do parceiro no
 // SAP: negativo = crédito/adiantamento a favor do cliente; positivo = a receber.
+// Exporta TODOS os documentos de pagamento do período (entradas = recebimentos,
+// saídas = pagamentos a fornecedores/contas), inclusive cancelados e
+// compensações, em Excel com 3 abas: Resumo, Documentos e Títulos quitados.
+const BotaoExportarPagamentos = ({ ctx, desde, ate }) => {
+  const [gerando, setGerando] = useState(false);
+  const exportar = async () => {
+    setGerando(true);
+    try {
+      const [XLSX, r] = await Promise.all([carregarXLSX(), DNLOG_API.documentosPagamento(desde, ate)]);
+      const docs = (r && r.documentos) || [];
+      const tits = (r && r.titulos) || [];
+      const fmtMoeda = (ws, cols, nLin) => { for (let i = 1; i <= nLin + 1; i++) cols.forEach(c => { const cel = ws[XLSX.utils.encode_cell({ r: i, c })]; if (cel) cel.z = '#,##0.00'; }); };
+      // Resumo: sentido × classificação × situação
+      const m = new Map();
+      docs.forEach(d => {
+        const k = [d.sentido, d.classificacao, d.situacao].join('|');
+        const g = m.get(k) || { sentido: d.sentido, classificacao: d.classificacao, situacao: d.situacao, qtd: 0, total: 0, efetivo: 0 };
+        g.qtd++; g.total += d.valorTotal || 0; g.efetivo += d.valorEfetivo || 0; m.set(k, g);
+      });
+      const res = [...m.values()].sort((a, b) => a.sentido.localeCompare(b.sentido) || a.classificacao.localeCompare(b.classificacao) || a.situacao.localeCompare(b.situacao));
+      const wsR = abaXLSX(XLSX, ['Sentido', 'Classificação', 'Situação', 'Qtd documentos', 'Valor dos documentos (R$)', 'Valor efetivo (R$)'],
+        res.map(g => [g.sentido, g.classificacao, g.situacao, g.qtd, g.total, g.efetivo]), [3, 4, 5], [10, 36, 22, 15, 24, 20]);
+      fmtMoeda(wsR, [4, 5], res.length);
+      const cabD = ['Sentido', 'Nº pagamento', 'DocEntry', 'Data lançamento', 'Data documento', 'Vencimento', 'Data transferência', 'Filial', 'Tipo parceiro', 'Código', 'Parceiro', 'Usuário', 'Situação', 'Classificação',
+        'Dinheiro', 'Transferência', 'Cheques', 'Cartões', 'Boleto', 'Valor do documento', 'Compensação de adiantamento', 'Valor efetivo', 'Juros', 'Multa', 'Desconto',
+        'Conta (dinheiro)', 'Conta (transferência)', 'Contas do lançamento', 'Títulos quitados', 'Referência', 'Observações', 'Histórico', 'Projeto'];
+      const linD = docs.map(d => [d.sentido, d.docNum, d.docEntry, dataXLSX(d.data), dataXLSX(d.dataDocumento), dataXLSX(d.vencimento), dataXLSX(d.dataTransferencia), d.filial, d.tipoParceiro, d.cardCode, d.parceiro, d.usuario || '(não informado)', d.situacao, d.classificacao,
+        d.dinheiro, d.transferencia, d.cheques, d.cartoes, d.boleto, d.valorTotal, d.compensado, d.valorEfetivo, d.juros, d.multa, d.desconto,
+        d.contaDinheiro, d.contaTransferencia, d.contasLancamento, d.titulos, d.referencia, d.observacoes, d.historico, d.projeto]);
+      const colsD = [14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24];
+      const wsD = abaXLSX(XLSX, cabD, linD, colsD, [8, 10, 8, 11, 11, 11, 11, 11, 13, 11, 38, 12, 20, 28, 13, 13, 11, 11, 11, 15, 15, 15, 10, 10, 10, 34, 34, 34, 40, 14, 30, 40, 10]);
+      fmtMoeda(wsD, colsD, linD.length);
+      const cabT = ['Sentido', 'Nº pagamento', 'Data', 'Código', 'Parceiro', 'Usuário', 'Situação', 'Classificação', 'Tipo do título', 'Nº SAP do título', 'Nº NF', 'Parcela', 'Valor aplicado', 'Juros', 'Multa', 'Desconto'];
+      const linT = tits.map(t => [t.sentido, t.docNum, dataXLSX(t.data), t.cardCode, t.parceiro, t.usuario || '(não informado)', t.situacao, t.classificacao, t.tipoTitulo, t.numTitulo, t.nfTitulo || '', t.parcela, t.valorAplicado, t.juros, t.multa, t.desconto]);
+      const wsT = abaXLSX(XLSX, cabT, linT, [12, 13, 14, 15], [8, 10, 11, 11, 38, 12, 20, 28, 24, 12, 10, 8, 15, 10, 10, 10]);
+      fmtMoeda(wsT, [12, 13, 14, 15], linT.length);
+      const wb = XLSX.utils.book_new();
+      XLSX.utils.book_append_sheet(wb, wsR, 'Resumo');
+      XLSX.utils.book_append_sheet(wb, wsD, 'Documentos');
+      XLSX.utils.book_append_sheet(wb, wsT, 'Títulos quitados');
+      XLSX.writeFile(wb, `Pagamentos e recebimentos SAP ${desde} a ${ate}.xlsx`, { compression: true });
+      ctx.showToast && ctx.showToast('Documentos exportados', `${docs.filter(d => d.sentido === 'Entrada').length} entrada(s) · ${docs.filter(d => d.sentido === 'Saída').length} saída(s)`);
+    } catch (e) {
+      ctx.showToast && ctx.showToast('Não foi possível exportar', (e && e.message) || 'falha');
+    } finally { setGerando(false); }
+  };
+  return (
+    <button className="btn btn-ghost" style={{ padding: '4px 10px', fontSize: 12 }} onClick={exportar} disabled={gerando}
+      title="Excel com todos os documentos de pagamento do período no SAP: entradas (recebimentos) e saídas (pagamentos), inclusive cancelados e compensações, com usuário, contas, meios de pagamento e títulos quitados">
+      <i className={'ti ' + (gerando ? 'ti-loader-2' : 'ti-file-spreadsheet')}></i> {gerando ? 'Gerando…' : 'Documentos de pagamento (xlsx)'}
+    </button>
+  );
+};
+
 const FinanceiroClientes = ({ ctx }) => {
   // Fonte: IncomingPayments (Assistente de Recebimentos / frmAssistRc) do SAP —
   // o que foi efetivamente dado entrada como pagamento/adiantamento do cliente.
@@ -3192,6 +3254,7 @@ const FinanceiroClientes = ({ ctx }) => {
           <button className="btn btn-ghost" style={{ padding: '4px 10px', fontSize: 12 }} onClick={exportar} disabled={!lista.length}>
             <i className="ti ti-download"></i> CSV
           </button>
+          <BotaoExportarPagamentos ctx={ctx} desde={desde} ate={ate} />
         </div>
       </div>
 
@@ -3373,6 +3436,7 @@ const PedidosPagamentos = ({ ctx }) => {
           <button className="btn btn-ghost" style={{ padding: '4px 10px', fontSize: 12 }} onClick={exportar} disabled={!lista.length}>
             <i className="ti ti-download"></i> CSV
           </button>
+          <BotaoExportarPagamentos ctx={ctx} desde={desde} ate={ate} />
         </div>
       </div>
 

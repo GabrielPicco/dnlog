@@ -721,6 +721,123 @@ export class ApiController {
     );
   }
 
+  // -------- DOCUMENTOS DE PAGAMENTO (export completo) --------
+  // Todas as ENTRADAS (IncomingPayments) e SAÍDAS (VendorPayments) do período,
+  // inclusive canceladas e compensações, com usuário, contas, meios e títulos
+  // quitados. Uma linha por documento + uma linha por título. SOMENTE LEITURA.
+  private static readonly TIPO_TITULO: Record<string, string> = {
+    it_Invoice: 'NF de saída', it_DownPayment: 'Adiantamento de cliente', it_CredItnote: 'Devolução de cliente',
+    it_PurchaseInvoice: 'NF de entrada', it_PurchaseDownPayment: 'Adiantamento a fornecedor', it_PurchaseCreditNote: 'Devolução a fornecedor',
+    it_JournalEntry: 'Lançamento contábil', it_Receipt: 'Recebimento', it_PaymentAdvice: 'Aviso de pagamento',
+  };
+
+  /** Entidade do SAP de cada tipo de título (para buscar o nº). JE: o nº é o próprio DocEntry. */
+  private static readonly ENTIDADE_TITULO: Record<string, string> = {
+    it_Invoice: 'Invoices', it_DownPayment: 'DownPayments', it_CredItnote: 'CreditNotes',
+    it_PurchaseInvoice: 'PurchaseInvoices', it_PurchaseDownPayment: 'PurchaseDownPayments', it_PurchaseCreditNote: 'PurchaseCreditNotes',
+  };
+
+  private classificarPagamento(p: any, sentido: 'Entrada' | 'Saída'): string {
+    if (this.valorCompensado(p) > 0 && this.valorRecebimento(p) <= 0.005) return 'Compensação de adiantamento';
+    const inv: any[] = p.PaymentInvoices || [];
+    if (sentido === 'Entrada') {
+      if (p.DocType === 'rAccount') return 'Em conta (lançamento direto)';
+      return this.tipoRecebimento(p);
+    }
+    if (p.DocType === 'rAccount') return 'Pagamento em conta (despesa direta)';
+    if (inv.some((l) => l.InvoiceType === 'it_PurchaseDownPayment')) return 'Adiantamento a fornecedor';
+    if (inv.length) return 'Pagamento de título';
+    return 'Em conta';
+  }
+
+  @Get('pagamentos-documentos')
+  async getPagamentosDocumentos(@Query('desde') desde?: string, @Query('ate') ate?: string) {
+    const per = this.periodoRecebimentos(desde, ate);
+    return this.cache.wrap(
+      `pagamentos-documentos:${per.desde}:${per.ate}`,
+      async () => {
+        const [entradas, saidas, usuarios, contas] = await Promise.all([
+          this.sap.getDocumentosPagamento('IncomingPayments', per.desde, per.ate),
+          this.sap.getDocumentosPagamento('VendorPayments', per.desde, per.ate),
+          this.sap.getUsuariosPagamentos(),
+          this.sap.getNomesContas(),
+        ]);
+        const conta = (c: any) => (c ? `${c}${contas[c] ? ' - ' + contas[c] : ''}` : '');
+        // Nº SAP e nº da NF de cada título quitado (o DocNum da linha do pagamento
+        // não é o do título). Uma consulta por tipo de documento.
+        const porTipo: Record<string, number[]> = {};
+        for (const p of [...((entradas as any[]) || []), ...((saidas as any[]) || [])])
+          for (const l of p.PaymentInvoices || []) if (ApiController.ENTIDADE_TITULO[l.InvoiceType]) (porTipo[l.InvoiceType] = porTipo[l.InvoiceType] || []).push(l.DocEntry);
+        const numeros: Record<string, Record<string, { docNum: number; nf: string | null }>> = {};
+        await Promise.all(Object.entries(porTipo).map(async ([t, ids]) => { numeros[t] = await this.sap.getNumerosDocumentos(ApiController.ENTIDADE_TITULO[t], ids); }));
+        const numTitulo = (l: any) => {
+          if (l.InvoiceType === 'it_JournalEntry') return { docNum: l.DocEntry, nf: null };
+          return (numeros[l.InvoiceType] || {})[String(l.DocEntry)] || { docNum: null, nf: null };
+        };
+        const rotuloTitulo = (l: any) => {
+          const n = numTitulo(l);
+          const tipo = ApiController.TIPO_TITULO[l.InvoiceType] || l.InvoiceType;
+          return `${tipo} ${n.nf ? n.nf : 'nº ' + (n.docNum ?? l.DocEntry)}`;
+        };
+        const tipoParceiro = (p: any, sentido: string) =>
+          p.DocType === 'rAccount' ? 'Conta contábil' : p.DocType === 'rSupplier' ? 'Fornecedor' : p.DocType === 'rCustomer' ? 'Cliente' : sentido === 'Entrada' ? 'Cliente' : 'Fornecedor';
+        const dia = (v: any) => (v ? String(v).slice(0, 10) : null);
+        const documentos: any[] = [];
+        const titulos: any[] = [];
+        const montar = (lista: any[], sentido: 'Entrada' | 'Saída') => {
+          for (const p of lista || []) {
+            const checks = (p.PaymentChecks || []).reduce((a: number, c: any) => a + (Number(c.CheckSum) || 0), 0);
+            const cards = (p.PaymentCreditCards || []).reduce((a: number, c: any) => a + (Number(c.CreditSum) || 0), 0);
+            const linhas: any[] = p.PaymentInvoices || [];
+            const soma = (campo: string) => linhas.reduce((a, l) => a + (Number(l[campo]) || 0), 0);
+            const usuario = sentido === 'Entrada' ? usuarios.entradas[String(p.DocEntry)] : usuarios.saidas[String(p.DocNum)];
+            const cancelado = p.Cancelled === 'tYES';
+            const situacao = cancelado ? 'Cancelado (estornado)' : 'Ativo';
+            const compensado = this.valorCompensado(p);
+            const valorTotal = (Number(p.CashSum) || 0) + (Number(p.TransferSum) || 0) + (Number(p.BillOfExchangeAmount) || 0) + checks + cards;
+            const classificacao = this.classificarPagamento(p, sentido);
+            const doc = {
+              sentido, docEntry: p.DocEntry, docNum: p.DocNum,
+              data: dia(p.DocDate), dataDocumento: dia(p.TaxDate), vencimento: dia(p.DueDate), dataTransferencia: dia(p.TransferDate),
+              filial: nomeFilialBpl(p.BPLID, p.BPLName), tipoParceiro: tipoParceiro(p, sentido),
+              cardCode: p.CardCode || '', parceiro: p.CardName || '',
+              usuario: usuario || '', situacao, classificacao,
+              dinheiro: Number(p.CashSum) || 0, transferencia: Number(p.TransferSum) || 0, cheques: checks, cartoes: cards, boleto: Number(p.BillOfExchangeAmount) || 0,
+              valorTotal, compensado, valorEfetivo: cancelado ? 0 : valorTotal - compensado,
+              juros: soma('U_AGRT_VlJuros'), multa: soma('U_AGRT_VlMulta'),
+              desconto: soma('U_AGRT_VlDescPont') + soma('U_AGRT_VlDescAntec') + soma('TotalDiscount'),
+              contaDinheiro: (Number(p.CashSum) || 0) ? conta(p.CashAccount) : '',
+              contaTransferencia: (Number(p.TransferSum) || 0) ? conta(p.TransferAccount) : '',
+              contasLancamento: (p.PaymentAccounts || []).map((a: any) => `${conta(a.AccountCode)} (${(Number(a.SumPaid) || 0).toFixed(2)})`).join('; '),
+              referencia: p.TransferReference || p.Reference1 || p.Reference2 || '',
+              observacoes: p.Remarks || '', historico: p.JournalRemarks || '', projeto: p.ProjectCode || '',
+              titulos: linhas.map(rotuloTitulo).join('; '),
+            };
+            documentos.push(doc);
+            for (const l of linhas) {
+              titulos.push({
+                sentido, docNum: p.DocNum, data: doc.data, cardCode: doc.cardCode, parceiro: doc.parceiro, usuario: doc.usuario,
+                situacao, classificacao,
+                tipoTitulo: ApiController.TIPO_TITULO[l.InvoiceType] || l.InvoiceType,
+                numTitulo: numTitulo(l).docNum, nfTitulo: numTitulo(l).nf, docEntryTitulo: l.DocEntry, parcela: l.InstallmentId ?? null,
+                valorAplicado: Number(l.SumApplied) || 0,
+                juros: Number(l.U_AGRT_VlJuros) || 0, multa: Number(l.U_AGRT_VlMulta) || 0,
+                desconto: (Number(l.U_AGRT_VlDescPont) || 0) + (Number(l.U_AGRT_VlDescAntec) || 0) + (Number(l.TotalDiscount) || 0),
+              });
+            }
+          }
+        };
+        montar(entradas as any[], 'Entrada');
+        montar(saidas as any[], 'Saída');
+        const ord = (a: any, b: any) => String(a.data || '').localeCompare(String(b.data || '')) || (a.sentido < b.sentido ? -1 : a.sentido > b.sentido ? 1 : 0) || (a.docNum - b.docNum);
+        documentos.sort(ord);
+        titulos.sort(ord);
+        return { periodo: per, contaCompensacao: this.contaCompensacao, documentos, titulos };
+      },
+      300000,
+    );
+  }
+
   // -------- PEDIDOS x PAGAMENTOS (conciliação por cliente) --------
   // Compara TUDO o que o cliente comprou (total dos pedidos, sem cancelados) com
   // TUDO o que pagou (Assistente de Recebimentos: adiantamento + baixa de

@@ -625,6 +625,29 @@ export class SapClientService implements OnModuleDestroy {
     return out;
   }
 
+  /**
+   * [LEITURA] Nº SAP (DocNum) e nº da NF (SequenceSerial; na entrada, NumAtCard)
+   * de documentos de marketing, pelo DocEntry. Usado nos títulos quitados pelos
+   * pagamentos. Falha de uma entidade não derruba (fica sem número).
+   */
+  async getNumerosDocumentos(entidade: string, docEntries: number[]): Promise<Record<string, { docNum: number; nf: string | null }>> {
+    const ids = Array.from(new Set((docEntries || []).map(Number).filter((n) => Number.isFinite(n) && n > 0)));
+    const out: Record<string, { docNum: number; nf: string | null }> = {};
+    for (let i = 0; i < ids.length; i += 25) {
+      const lote = ids.slice(i, i + 25);
+      try {
+        const rows = await this.getAllPages('/' + entidade, {
+          $select: 'DocEntry,DocNum,SequenceSerial,NumAtCard',
+          $filter: lote.map((id) => `DocEntry eq ${id}`).join(' or '),
+        });
+        for (const r of rows) out[String(r.DocEntry)] = { docNum: r.DocNum, nf: (r.SequenceSerial || r.NumAtCard || null) && String(r.SequenceSerial || r.NumAtCard) };
+      } catch (e: any) {
+        this.logger.warn(`Números de ${entidade} não carregados: ${e?.message || e}`);
+      }
+    }
+    return out;
+  }
+
   async getFaturamento(desde?: string, ate?: string, cardCode?: string): Promise<any[]> {
     await this.ensureSession();
     // DocumentLines vem embutido pelo $select (não usar $expand). Traz CFOP e
@@ -864,6 +887,70 @@ export class SapClientService implements OnModuleDestroy {
     } catch (err) {
       if (err?.response?.status === 404) return null;
       this.handleError(err, 'buscar NF de entrada completa');
+    }
+  }
+
+  /**
+   * [LEITURA] Documentos de pagamento COMPLETOS do período, de qualquer tipo de
+   * parceiro (cliente, fornecedor, conta) e inclusive cancelados:
+   * IncomingPayments (entradas) ou VendorPayments (saídas). Para o export.
+   */
+  async getDocumentosPagamento(entidade: 'IncomingPayments' | 'VendorPayments', desde: string, ate: string): Promise<any[]> {
+    const params = { $filter: `DocDate ge '${desde}' and DocDate le '${ate}'`, $orderby: 'DocDate,DocEntry' };
+    try {
+      return await this.getAllPages('/' + entidade, params);
+    } catch (err) {
+      this.handleError(err, `listar documentos de pagamento (${entidade})`);
+    }
+  }
+
+  /** [LEITURA] View do Semantic Layer (sem parâmetros), com o mesmo paginador da de lotes. */
+  private async getViewSml(view: string): Promise<any[]> {
+    await this.ensureSession();
+    const headers = { Prefer: 'odata.maxpagesize=5000' };
+    const todos: any[] = [];
+    let resp = await this.axios.get('/sml.svc/' + view, { headers });
+    for (let pagina = 0; pagina < 500; pagina++) {
+      const data = resp.data || {};
+      if (Array.isArray(data.value)) todos.push(...data.value);
+      let next = data['@odata.nextLink'] || data['odata.nextLink'];
+      if (!next) break;
+      next = String(next).replace(/^\/+/, '');
+      if (!next.startsWith('sml.svc/')) next = 'sml.svc/' + next;
+      resp = await this.axios.get('/' + next, { headers });
+    }
+    return todos;
+  }
+
+  /**
+   * [LEITURA] Usuário que lançou cada pagamento. A Service Layer não expõe o
+   * UserSign do ORCT/OVPM, então vem das views do Semantic Layer:
+   *  - CRPAGAMENTOS: recebimentos (DocEntry do ORCT), inclusive cancelados;
+   *  - PLAT_CONTASPAGAS: pagamentos (DocNumORCT = DocNum do OVPM), só ativos.
+   * Falha de view não derruba o export (usuário sai em branco).
+   */
+  async getUsuariosPagamentos(): Promise<{ entradas: Record<string, string>; saidas: Record<string, string> }> {
+    const entradas: Record<string, string> = {};
+    const saidas: Record<string, string> = {};
+    try {
+      for (const r of await this.getViewSml('CRPAGAMENTOS')) if (r.DocEntry != null && r.U_NAME) entradas[String(r.DocEntry)] = r.U_NAME;
+    } catch (e: any) { this.logger.warn(`Usuários dos recebimentos não carregados: ${e?.message || e}`); }
+    try {
+      for (const r of await this.getViewSml('PLAT_CONTASPAGAS')) if (r.DocNumORCT != null && r.U_NAME) saidas[String(r.DocNumORCT)] = r.U_NAME;
+    } catch (e: any) { this.logger.warn(`Usuários dos pagamentos não carregados: ${e?.message || e}`); }
+    return { entradas, saidas };
+  }
+
+  /** [LEITURA] Nome das contas contábeis (código → nome). */
+  async getNomesContas(): Promise<Record<string, string>> {
+    try {
+      const contas = await this.getAllPages('/ChartOfAccounts', { $select: 'Code,Name' });
+      const m: Record<string, string> = {};
+      for (const c of contas) m[c.Code] = c.Name;
+      return m;
+    } catch (e: any) {
+      this.logger.warn(`Plano de contas não carregado: ${e?.message || e}`);
+      return {};
     }
   }
 
