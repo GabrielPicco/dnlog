@@ -17,17 +17,18 @@
    Dourado #CCB009 · Bege Areia #C1B7A2
    Tema ESCURO: superfícies verde-profundo + acento verde/dourado. */
 :root {
-  /* Fundo PRETO PURO (#000) — apaga o pixel em telas OLED. As camadas acima
-     mantêm o tom verde-escuro da marca para preservar profundidade/contraste. */
-  --bg: #000000;
-  --bg-elev: #0A130F;
-  --bg-card: #0F1D17;
-  --bg-hover: #16291F;
-  --border: #20382B;
-  --border-strong: #2E4D3C;
-  --text: #EAF0EB;
-  --text-muted: #94A89D;
-  --text-dim: #64766A;
+  /* Fundo CINZA-ESCURO (não preto puro), com um leve tom verde da marca. As
+     camadas sobem de tom para dar profundidade; os textos foram clareados
+     para manter contraste confortável sobre esses cinzas. */
+  --bg: #151A18;
+  --bg-elev: #1B2220;
+  --bg-card: #212A26;
+  --bg-hover: #29342F;
+  --border: #33413A;
+  --border-strong: #46584E;
+  --text: #EEF3EF;
+  --text-muted: #AEBDB4;
+  --text-dim: #8FA095;
   --accent: #0E6048;
   --accent-light: #2BA372;
   --accent-glow: rgba(14, 96, 72, 0.22);
@@ -42,6 +43,9 @@
   --orange-bg: rgba(242, 160, 60, 0.12);
   --purple: #A78BFA;
   --purple-bg: rgba(167, 139, 250, 0.1);
+  /* Texto sobre as cores vivas (aba ativa laranja/azul/verde/roxa): no escuro
+     essas cores são claras, então o texto é escuro. */
+  --on-vivid: #10150F;
 }
 
 /* ===== TEMA CLARO (warm, bege + verde da marca) =====
@@ -56,7 +60,7 @@ html[data-theme="light"] {
   --border-strong: #C5BCA8;
   --text: #15241C;
   --text-muted: #5A665F;
-  --text-dim: #8A9189;
+  --text-dim: #6F7770;
   --accent: #0A4A39;
   --accent-light: #0E6048;
   --accent-glow: rgba(10, 74, 57, 0.10);
@@ -71,10 +75,14 @@ html[data-theme="light"] {
   --orange-bg: rgba(194, 65, 12, 0.12);
   --purple: #6D28D9;
   --purple-bg: rgba(109, 40, 217, 0.12);
+  --on-vivid: #FFFFFF; /* no claro as cores vivas são fortes: texto branco */
 }
 html[data-theme="light"] body { background: var(--bg); }
 
 * { box-sizing: border-box; margin: 0; padding: 0; }
+/* Botão não herda a cor do texto por padrão (o navegador usa preto) — no modo
+   escuro isso deixava títulos de cards e rótulos ilegíveis. */
+button { color: inherit; font-family: inherit; }
 body {
   font-family: 'Manrope', sans-serif;
   background: var(--bg);
@@ -105,7 +113,7 @@ body {
   gap: 10px;
 }
 .brand-logo { height: 34px; width: auto; display: block; }
-.brand-name { font-weight: 800; font-size: 18px; letter-spacing: -0.02em; color: var(--accent); }
+.brand-name { font-weight: 800; font-size: 18px; letter-spacing: -0.02em; color: var(--accent-light); }
 .brand-sub { font-size: 10px; color: var(--text-dim); text-transform: uppercase; letter-spacing: 0.1em; margin-top: 1px; }
 
 /* Plaqueta da logo: a arte vem com fundo branco. No tema escuro mostramos
@@ -4483,7 +4491,7 @@ const Sidebar = ({ ctx }) => {
 
       {!collapsed && (
         <div style={{ padding: '12px 20px 16px', borderBottom: '1px solid var(--border)' }}>
-          <div style={{ fontWeight: 800, fontSize: 16, color: 'var(--accent)' }}>DNLog</div>
+          <div style={{ fontWeight: 800, fontSize: 16, color: 'var(--accent-light)' }}>DNLog</div>
           <div style={{ fontSize: 10, color: 'var(--text-dim)', textTransform: 'uppercase', letterSpacing: '0.1em', marginTop: 2 }}>
             Gestão de pedidos · v1.0
           </div>
@@ -6172,7 +6180,7 @@ const Estoque = ({ ctx }) => {
                 color: aba === k ? 'var(--text)' : 'var(--text-muted)',
                 border: 'none', padding: '6px 12px', borderRadius: 4, fontSize: 12,
                 fontFamily: 'inherit', cursor: 'pointer', fontWeight: 600, display: 'flex', alignItems: 'center', gap: 6,
-              }}><i className={'ti ' + ic}></i> {l} <span style={{ opacity: 0.55 }}>{n}</span></button>
+              }}><i className={'ti ' + ic}></i> {l} <span style={{ opacity: 0.8 }}>{n}</span></button>
             ))}
           </div>
           <button className="btn btn-ghost" onClick={exportarExcel} disabled={exportando || (!lotesRaw.length && !terceirosRaw.length)}
@@ -6394,7 +6402,7 @@ const EmbarquesFornecedores = ({ ctx }) => {
               color: aba === k ? 'var(--text)' : 'var(--text-muted)',
               border: 'none', padding: '6px 12px', borderRadius: 4, fontSize: 12,
               fontFamily: 'inherit', cursor: 'pointer', fontWeight: 600, display: 'flex', alignItems: 'center', gap: 6,
-            }}><i className={'ti ' + ic}></i> {l} <span style={{ opacity: 0.55 }}>{n}</span></button>
+            }}><i className={'ti ' + ic}></i> {l} <span style={{ opacity: 0.8 }}>{n}</span></button>
           ))}
         </div>
       </div>
@@ -10591,7 +10599,9 @@ const Conferencia = ({ ctx }) => {
   // Estilo da aba
   const abaStyle = (id, cor) => ({
     background: filtroAba === id ? (cor || 'var(--bg-hover)') : 'transparent',
-    color: filtroAba === id ? 'var(--text)' : 'var(--text-muted)',
+    // Aba ativa colorida: branco sobre o verde da marca; nas cores vivas usa
+    // --on-vivid (escuro no tema escuro, branco no claro) para ter contraste.
+    color: filtroAba === id ? (!cor ? 'var(--text)' : cor === 'var(--accent)' ? '#FFFFFF' : 'var(--on-vivid)') : 'var(--text-muted)',
     border: 'none',
     padding: '8px 14px',
     fontSize: 12,
@@ -10647,8 +10657,8 @@ const Conferencia = ({ ctx }) => {
             <button onClick={() => setFiltroAba('FILA')} style={abaStyle('FILA', 'var(--accent)')}>
               <i className="ti ti-list-check"></i> Fila do dia
               <span style={{
-                background: filtroAba === 'FILA' ? 'var(--accent)' : 'var(--bg-card)',
-                color: filtroAba === 'FILA' ? 'white' : 'var(--text-muted)',
+                background: filtroAba === 'FILA' ? 'rgba(0,0,0,0.18)' : 'var(--bg-card)',
+                color: filtroAba === 'FILA' ? 'inherit' : 'var(--text-muted)',
                 fontSize: 10, fontWeight: 700, padding: '1px 6px', borderRadius: 8,
                 fontFamily: 'JetBrains Mono, monospace'
               }}>{cnt.fila}</span>
@@ -10656,8 +10666,8 @@ const Conferencia = ({ ctx }) => {
             <button onClick={() => setFiltroAba('AGUARDANDO')} style={abaStyle('AGUARDANDO', 'var(--orange)')}>
               <i className="ti ti-clock"></i> Aguardando
               <span style={{
-                background: filtroAba === 'AGUARDANDO' ? 'var(--orange)' : 'var(--bg-card)',
-                color: filtroAba === 'AGUARDANDO' ? 'white' : 'var(--text-muted)',
+                background: filtroAba === 'AGUARDANDO' ? 'rgba(0,0,0,0.18)' : 'var(--bg-card)',
+                color: filtroAba === 'AGUARDANDO' ? 'inherit' : 'var(--text-muted)',
                 fontSize: 10, fontWeight: 700, padding: '1px 6px', borderRadius: 8,
                 fontFamily: 'JetBrains Mono, monospace'
               }}>{cnt.aguardando}</span>
@@ -10665,8 +10675,8 @@ const Conferencia = ({ ctx }) => {
             <button onClick={() => setFiltroAba('EM_CONF')} style={abaStyle('EM_CONF', 'var(--blue)')}>
               <i className="ti ti-loader"></i> Em conferência
               <span style={{
-                background: filtroAba === 'EM_CONF' ? 'var(--blue)' : 'var(--bg-card)',
-                color: filtroAba === 'EM_CONF' ? 'white' : 'var(--text-muted)',
+                background: filtroAba === 'EM_CONF' ? 'rgba(0,0,0,0.18)' : 'var(--bg-card)',
+                color: filtroAba === 'EM_CONF' ? 'inherit' : 'var(--text-muted)',
                 fontSize: 10, fontWeight: 700, padding: '1px 6px', borderRadius: 8,
                 fontFamily: 'JetBrains Mono, monospace'
               }}>{cnt.emConf}</span>
@@ -10674,8 +10684,8 @@ const Conferencia = ({ ctx }) => {
             <button onClick={() => setFiltroAba('CONFERIDAS')} style={abaStyle('CONFERIDAS', 'var(--green)')}>
               <i className="ti ti-check"></i> Conferidas hoje
               <span style={{
-                background: filtroAba === 'CONFERIDAS' ? 'var(--green)' : 'var(--bg-card)',
-                color: filtroAba === 'CONFERIDAS' ? 'white' : 'var(--text-muted)',
+                background: filtroAba === 'CONFERIDAS' ? 'rgba(0,0,0,0.18)' : 'var(--bg-card)',
+                color: filtroAba === 'CONFERIDAS' ? 'inherit' : 'var(--text-muted)',
                 fontSize: 10, fontWeight: 700, padding: '1px 6px', borderRadius: 8,
                 fontFamily: 'JetBrains Mono, monospace'
               }}>{cnt.conferidas}</span>
@@ -10683,8 +10693,8 @@ const Conferencia = ({ ctx }) => {
             <button onClick={() => setFiltroAba('TODAS')} style={abaStyle('TODAS')}>
               <i className="ti ti-list"></i> Todas do dia
               <span style={{
-                background: filtroAba === 'TODAS' ? 'var(--text-muted)' : 'var(--bg-card)',
-                color: filtroAba === 'TODAS' ? 'white' : 'var(--text-muted)',
+                background: filtroAba === 'TODAS' ? 'rgba(0,0,0,0.18)' : 'var(--bg-card)',
+                color: filtroAba === 'TODAS' ? 'inherit' : 'var(--text-muted)',
                 fontSize: 10, fontWeight: 700, padding: '1px 6px', borderRadius: 8,
                 fontFamily: 'JetBrains Mono, monospace'
               }}>{cnt.todas}</span>
@@ -11538,7 +11548,7 @@ const Fretes = ({ ctx }) => {
               background: aba === k ? 'var(--bg-hover)' : 'none', color: aba === k ? 'var(--text)' : 'var(--text-muted)',
               border: 'none', padding: '6px 12px', borderRadius: 4, fontSize: 12, fontFamily: 'inherit', cursor: 'pointer',
               fontWeight: 600, display: 'flex', alignItems: 'center', gap: 6,
-            }}><i className={'ti ' + ic}></i> {l}{n != null && <span style={{ opacity: 0.55 }}>{n}</span>}</button>
+            }}><i className={'ti ' + ic}></i> {l}{n != null && <span style={{ opacity: 0.8 }}>{n}</span>}</button>
           ))}
         </div>
       </div>
@@ -14557,7 +14567,9 @@ const Triangulares = ({ ctx }) => {
   // Estilo aba
   const abaStyle = (id, cor) => ({
     background: filtroAba === id ? (cor || 'var(--bg-hover)') : 'transparent',
-    color: filtroAba === id ? 'var(--text)' : 'var(--text-muted)',
+    // Aba ativa colorida: branco sobre o verde da marca; nas cores vivas usa
+    // --on-vivid (escuro no tema escuro, branco no claro) para ter contraste.
+    color: filtroAba === id ? (!cor ? 'var(--text)' : cor === 'var(--accent)' ? '#FFFFFF' : 'var(--on-vivid)') : 'var(--text-muted)',
     border: 'none',
     padding: '8px 14px',
     fontSize: 12,
@@ -14572,8 +14584,8 @@ const Triangulares = ({ ctx }) => {
 
   const Badge = ({ children, active, cor }) => (
     <span style={{
-      background: active ? (cor || 'var(--accent)') : 'var(--bg-card)',
-      color: active ? 'white' : 'var(--text-muted)',
+      background: active ? 'rgba(0,0,0,0.18)' : 'var(--bg-card)',
+      color: active ? 'inherit' : 'var(--text-muted)',
       fontSize: 10, fontWeight: 700, padding: '1px 6px', borderRadius: 8,
       fontFamily: 'JetBrains Mono, monospace'
     }}>{children}</span>
